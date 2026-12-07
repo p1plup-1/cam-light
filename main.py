@@ -8,14 +8,19 @@ Run:   python3 main.py                          headless; setup page at http://<
        DISPLAY=:0 python3 main.py --show        also show a window on the Pi's monitor
 
 Zones are drawn on the setup page from any phone/laptop on the same Wi-Fi and apply
-immediately (saved to zones.json). A person is "in" a zone when their FEET (bottom-centre
-of their box) are inside it; use --point center to use the middle of the box instead.
+immediately (saved to zones.json). A person is "in" a zone when their FEET are inside it;
+use --point center to use their middle instead.
+
+Model: defaults to yolo11n-pose.pt (downloaded automatically on first run). With a pose
+model the feet point is the midpoint of the visible ANKLE keypoints and "center" is the
+hips; if those joints aren't visible it falls back to the box (bottom-centre / centre).
+A plain detection model (--model yolo11n.pt) still works and always uses the box.
 
 Serial messages to the ESP32 (one per line):  "ON 1", "OFF 1", "ON 2", ...
 With no zones, the whole frame is one zone driving light 1.
 
-Faster on Pi: yolo export model=yolo11n.pt format=ncnn imgsz=320
-              then add  --model yolo11n_ncnn_model
+Faster on Pi: yolo export model=yolo11n-pose.pt format=ncnn imgsz=320
+              then add  --model yolo11n-pose_ncnn_model --imgsz 320
 """
 
 import argparse
@@ -29,13 +34,18 @@ from camera import Camera, draw_zones, ir_preprocess, is_ir_lit, load_zones, zon
 import web
 
 PERSON_CLASS = 0  # COCO class id for "person"
+# COCO pose keypoint indices
+L_HIP, R_HIP, L_ANKLE, R_ANKLE = 11, 12, 15, 16
 HERE = Path(__file__).resolve().parent
 WHOLE_FRAME = [{"name": "all", "light": 1, "points": [[0, 0], [1, 0], [1, 1], [0, 1]]}]
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="YOLO person detection (IR camera) with zones")
-    p.add_argument("--model", default="yolo11n.pt", help="YOLO weights or exported model dir")
+    p.add_argument("--model", default="yolo11n-pose.pt",
+                   help="YOLO weights or exported model dir (pose or plain detection)")
+    p.add_argument("--kpt-conf", type=float, default=0.5,
+                   help="pose models: min keypoint confidence to trust an ankle/hip")
     p.add_argument("--imgsz", type=int, default=416, help="inference size (bigger finds people farther away, but slower)")
     p.add_argument("--conf", type=float, default=0.4, help="confidence threshold")
     p.add_argument("--source", default="picam", help="'picam' or an OpenCV index/path, e.g. 0")
@@ -64,6 +74,30 @@ def open_serial(port, baud):
     return s
 
 
+def person_points(res, mode, kpt_conf, h):
+    """One (x, y) per detected person: where they stand (feet) or their middle (center).
+
+    Uses pose keypoints when the model has them, otherwise the bounding box.
+    """
+    boxes = res.boxes.xyxy.tolist()
+    kps = res.keypoints
+    kxy = kps.xy.tolist() if kps is not None else None
+    kcf = kps.conf.tolist() if kps is not None and kps.conf is not None else None
+    joints = (L_ANKLE, R_ANKLE) if mode == "feet" else (L_HIP, R_HIP)
+
+    points = []
+    for i, (x1, y1, x2, y2) in enumerate(boxes):
+        pt = None
+        if kxy is not None and kcf is not None:
+            seen = [kxy[i][j] for j in joints if kcf[i][j] >= kpt_conf]
+            if seen:
+                pt = (sum(p[0] for p in seen) / len(seen), sum(p[1] for p in seen) / len(seen))
+        if pt is None:  # no pose / joints hidden -> fall back to the box
+            pt = ((x1 + x2) / 2, y2 if mode == "feet" else (y1 + y2) / 2)
+        points.append((float(pt[0]), float(min(pt[1], h - 1))))
+    return points
+
+
 class Light:
     """Debounced on/off state for one light number."""
 
@@ -83,6 +117,7 @@ def main():
         print(f"Setup page: http://<this-pi>.local:{args.port}")
 
     model = YOLO(args.model)
+    print(f"Model: {args.model} (task: {model.task})")
     cam = Camera(args.source, args.width, args.height)
     ser = open_serial(args.serial, args.baud)
 
@@ -131,11 +166,7 @@ def main():
             )[0]
 
             # which lights have a person in one of their zones this frame
-            points = []
-            for x1, y1, x2, y2 in res.boxes.xyxy.tolist():
-                px = (x1 + x2) / 2
-                py = y2 if args.point == "feet" else (y1 + y2) / 2
-                points.append((float(px), float(min(py, h - 1))))
+            points = person_points(res, args.point, args.kpt_conf, h)
             occupied = {
                 num for num, poly in zone_px
                 if any(cv2.pointPolygonTest(poly, pt, False) >= 0 for pt in points)
@@ -160,7 +191,7 @@ def main():
             lights_on = sorted(n for n, l in lights.items() if l.on)
 
             if args.port or args.show:
-                out = res.plot()  # person boxes
+                out = res.plot()  # person boxes (+ skeletons with a pose model)
                 for pt in points:
                     cv2.circle(out, (int(pt[0]), int(pt[1])), 6, (0, 0, 255), -1)
 
