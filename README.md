@@ -16,7 +16,12 @@ To accomplish this, we need the following:
 | Sonoff ZBDongle-E | Makes the raspberrypi the "hub" of the whole system and control the plugs |
 | 12V 3A power supply | power |
 | Buck converter | The raspberrypi 5 runs on 5V but the IR led is 12V |
-| IR-pass acrylic sheet | Hide the illuminator in the casing |
 
 ## SETUP 
 <img width="950" height="390" alt="Screenshot 2026-11-05 024150" src="https://github.com/user-attachments/assets/780060df-5c9b-44fe-a0f6-38f14842995b" />
+
+## CAMERA SETUP
+<img width="894" height="703" alt="image" src="https://github.com/user-attachments/assets/575fdb9e-af2b-43e3-b774-15f350e96d0a" />
+
+the idea is the yolo model will detect the person within a zone that the user draws and commit corresponding commands 
+<img width="869" height="703" alt="image" src="https://github.com/user-attachments/assets/51bce06e-7423-43cc-8e42-7996309108c7" />
