@@ -162,7 +162,8 @@ async function poll() {
     const s = await (await fetch('/api/status')).json();
     active = s.lights_on || [];
     $('status').textContent = `${s.mode} · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ` +
-      `${s.fps} fps · lights on: ${active.length ? active.join(', ') : 'none'}`;
+      `${s.fps} fps · lights on: ${active.length ? active.join(', ') : 'none'}` +
+      (s.poses && s.poses.length ? ` · ${s.poses.join(' / ')}` : '');
     draw();
   } catch { $('status').textContent = 'camera offline, retrying…'; }
 }

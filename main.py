@@ -1,7 +1,8 @@
 """
 YOLO person detection on a Raspberry Pi with an IR (NoIR) camera, with per-zone lights.
 
-Files (copy all to the Pi):  main.py  camera.py  web.py  setup.html  (zone_editor.py optional)
+Files (copy all to the Pi):  main.py  camera.py  poses.py  web.py  setup.html
+                             (zone_editor.py optional)
 
 Run:   python3 main.py                          headless; setup page at http://<pi>.local:8080
        python3 main.py --serial /dev/ttyUSB0    also drive the ESP32
@@ -15,6 +16,10 @@ Model: defaults to yolo11n-pose.pt (downloaded automatically on first run). With
 model the feet point is the midpoint of the visible ANKLE keypoints and "center" is the
 hips; if those joints aren't visible it falls back to the box (bottom-centre / centre).
 A plain detection model (--model yolo11n.pt) still works and always uses the box.
+
+Poses: with a pose model each person is also labelled standing / sitting / lying and
+whether a hand is raised (rules and thresholds in poses.py). Labels are drawn on the
+video and listed in /api/status as "poses"; they don't affect the lights.
 
 Serial messages to the ESP32 (one per line):  "ON 1", "OFF 1", "ON 2", ...
 With no zones, the whole frame is one zone driving light 1.
@@ -31,11 +36,11 @@ import cv2
 from ultralytics import YOLO
 
 from camera import Camera, draw_zones, ir_preprocess, is_ir_lit, load_zones, zone_pixels
+import poses
+from poses import L_ANKLE, L_HIP, R_ANKLE, R_HIP
 import web
 
 PERSON_CLASS = 0  # COCO class id for "person"
-# COCO pose keypoint indices
-L_HIP, R_HIP, L_ANKLE, R_ANKLE = 11, 12, 15, 16
 HERE = Path(__file__).resolve().parent
 WHOLE_FRAME = [{"name": "all", "light": 1, "points": [[0, 0], [1, 0], [1, 1], [0, 1]]}]
 
@@ -167,6 +172,7 @@ def main():
 
             # which lights have a person in one of their zones this frame
             points = person_points(res, args.point, args.kpt_conf, h)
+            pose_labels = [poses.label(p) for p in poses.classify_all(res, args.kpt_conf)]
             occupied = {
                 num for num, poly in zone_px
                 if any(cv2.pointPolygonTest(poly, pt, False) >= 0 for pt in points)
@@ -194,6 +200,13 @@ def main():
                 out = res.plot()  # person boxes (+ skeletons with a pose model)
                 for pt in points:
                     cv2.circle(out, (int(pt[0]), int(pt[1])), 6, (0, 0, 255), -1)
+                for (x1, y1, x2, y2), text in zip(res.boxes.xyxy.tolist(), pose_labels):
+                    if text:  # pose label just inside the top of the box
+                        org = (int(x1) + 4, int(y1) + 20)
+                        cv2.putText(out, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                                    (0, 0, 0), 4)
+                        cv2.putText(out, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                                    (255, 255, 255), 1)
 
             if args.port:  # web page draws zones itself, so stream without them
                 ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 70])
@@ -205,6 +218,7 @@ def main():
                     shared.put_frame(jpg.tobytes(), raw_jpeg=raw, status={
                         "people": len(points), "fps": round(fps, 1), "lights_on": lights_on,
                         "mode": "IR" if ir_mode else "DAY", "sat": round(float(sat), 1),
+                        "poses": [t for t in pose_labels if t],
                     })
 
             if args.show:
